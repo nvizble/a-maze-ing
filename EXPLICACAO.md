@@ -14,7 +14,7 @@ Some só as paredes fechadas.
 - Abra a esquerda do segundo. Sobram 1 + 2 + 4 = 7.
 
 A linha vira `D7`. O caminho tem um passo, `E`, de *east*.
-O código faz as duas mudanças em [`_open`](mazegen/generator.py).
+O código faz as duas mudanças em [`_open_passage`](mazegen/generator.py).
 Se abrir só um lado, uma célula permite a passagem e a outra a proíbe.
 
 Experimente este exemplo na pasta do projeto.
@@ -49,20 +49,20 @@ Isso é a busca em profundidade, ou DFS. Cada nova sala ganha exatamente uma lig
 Assim, quatro salas conectadas terão três passagens. Fechar um ciclo exigiria ligar duas salas que já visitamos.
 Esse conjunto conectado sem ciclos se chama árvore.
 
-No código, procure `_carve`. Em `GROWING`, o algoritmo sorteia um cartão ativo em vez de usar sempre o topo.
+No código, procure `_generate_passages`. Em `GROWING`, o algoritmo sorteia um cartão ativo em vez de usar sempre o topo.
 As duas estratégias só abrem caminho até uma célula nova.
 
 ## 3. E quando PERFECT=False?
 
 Imagine que você está fugindo de alguém. Uma sala com três paredes tem uma única saída.
-O método `_braid` abre outra parede quando existe um vizinho disponível.
+O método `_remove_dead_ends` abre outra parede quando existe um vizinho disponível.
 Como as duas salas já tinham uma rota entre elas, a passagem nova cria um ciclo.
 
 Para contar ciclos independentes em uma grade conectada, calcule **passagens − salas acessíveis + 1**.
 Conte cada passagem uma vez. Ignore as células fechadas do desenho.
-O método `_add_loops` completa o mínimo de dois ciclos quando necessário.
+O método `_ensure_minimum_loops` completa o mínimo de dois ciclos quando necessário.
 
-Se uma área 3×3 ficar toda aberta, `_split_rooms` recoloca uma parede entre o centro e a lateral.
+Se uma área 3×3 ficar toda aberta, `_prevent_open_3x3_areas` recoloca uma parede entre o centro e a lateral.
 Ainda dá para contorná-la. O centro fica com três saídas e a lateral mantém pelo menos duas.
 
 ## 4. Como sabemos que a solução é a mais curta?
@@ -71,9 +71,9 @@ Agora troque a pilha por uma fila. A primeira pessoa que entra é a primeira que
 A busca em largura, ou BFS, visita as salas a um passo, depois a dois, depois a três.
 Cada passagem custa um passo. Por isso a primeira chegada a uma sala já usa a distância mínima.
 
-Em `solve`, o dicionário `previous` guarda de onde viemos e qual passo demos.
+Em `find_shortest_path`, o dicionário `previous` guarda de onde viemos e qual passo demos.
 Se fomos para leste e depois para sul, a volta pelos registros lê S e depois E.
-Inverta a ordem para obter `ES`. Não inverta as direções, pois já guardamos os passos da ida.
+O método `_reconstruct_path` inverte essa ordem para obter `ES`. Não inverta as direções, pois já guardamos os passos da ida.
 
 ## 5. Demonstração em dois minutos
 
@@ -93,10 +93,12 @@ Com a mesma semente e as mesmas opções, você consegue repetir a demonstraçã
 1. [a_maze_ing.py](a_maze_ing.py) recebe o nome do arquivo e mostra erros.
 2. [configuration.py](configuration.py) transforma texto em opções válidas.
 3. [mazegen/generator.py](mazegen/generator.py) contém a classe. Comece por `generate`.
-4. [display.py](display.py) desenha a grade e interpreta as teclas.
-5. [tests/test_maze.py](tests/test_maze.py) reconstrói as passagens a partir da saída para conferir o resultado.
+4. [mazegen/pattern.py](mazegen/pattern.py) escolhe onde colocar o 42 antes de abrir as passagens.
+5. [rendering.py](rendering.py) desenha os corredores, o 42, a rota e as marcações de entrada e saída.
+6. [display.py](display.py) lê as teclas e decide quando gerar e salvar outra grade.
+7. [tests/test_maze.py](tests/test_maze.py) reconstrói as passagens a partir da saída para conferir o resultado.
 
-Para praticar, tente explicar o que aconteceria se `solve` trocasse `popleft()` por `pop()`.
+Para praticar, tente explicar o que aconteceria se `find_shortest_path` trocasse `popleft()` por `pop()`.
 Você ainda exploraria as salas, mas perderia a garantia de achar o caminho mais curto em uma grade com ciclos.
 
 ## Como conferir o resultado

@@ -12,7 +12,9 @@ def main() -> None:
     try:
         if len(sys.argv) != 2:
             raise ValueError("uso: python3 a_maze_ing.py config.txt")
-        run(load_config(Path(sys.argv[1])))
+        config_path = Path(sys.argv[1])
+        config = load_config(config_path)
+        run(config)
     except (KeyboardInterrupt, EOFError):
         print()
     except (OSError, ValueError, OverflowError) as error:

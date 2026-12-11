@@ -9,7 +9,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from configuration import load_config
+from configuration import Config, load_config
 from display import run
 from mazegen import MazeGenerator
 
@@ -52,18 +52,34 @@ class ProgramTests(unittest.TestCase):
                 load_config(self.path)
         self.assertFalse(self.output.exists())
 
+    def simulate_menu(self, config: Config, keys: list[str]) -> list[str]:
+        """Simule um terminal e devolva cada tela exibida pelo menu."""
+        screen = StringIO()
+        with (
+            patch("sys.stdin.isatty", return_value=True),
+            redirect_stdout(screen),
+            patch.object(screen, "isatty", return_value=True),
+            patch("display.sleep"),
+            patch("builtins.input", side_effect=keys),
+        ):
+            run(config)
+        return screen.getvalue().split("S = Start")
+
+    def test_random_seed(self) -> None:
+        """Sem semente fixa, sorteie uma a cada geração."""
+        config = load_config(self.path)
+        config.maze.seed = None
+        with patch("display.randbits", side_effect=[37, 99]):
+            frames = self.simulate_menu(config, ["3", "1", "4"])
+        self.assertIn("SEED=37", frames[1])
+        self.assertIn("SEED=37", frames[2])
+        self.assertIn("SEED=99", frames[3])
+
     def test_menu(self) -> None:
         """Teste a animação, a rota, as cores e a regeneração."""
         config = load_config(self.path)
         config.animation = True
-        screen = StringIO()
-        with (patch("sys.stdin.isatty", return_value=True),
-              redirect_stdout(screen), patch.object(screen, "isatty",
-                                                    return_value=True),
-              patch("display.sleep"),
-              patch("builtins.input", side_effect=["2", "3", "2", "1", "4"])):
-            run(config)
-        frames = screen.getvalue().split("S = Start")
+        frames = self.simulate_menu(config, ["2", "3", "2", "1", "4"])
         self.assertEqual(len(frames), 6)
         self.assertNotIn(".", frames[0])
         self.assertIn(".", frames[1])

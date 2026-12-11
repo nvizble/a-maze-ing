@@ -2,8 +2,12 @@
 
 import unittest
 from collections import deque
+from itertools import product
 
-from mazegen import MazeGenerator
+from mazegen import Cell, MazeGenerator
+
+Grid = dict[Cell, int]
+Graph = dict[Cell, dict[str, Cell]]
 
 # deslocamento x, deslocamento y, parede local, parede vizinha
 DIRECTIONS = {"N": (0, -1, 1, 4), "E": (1, 0, 2, 8),
@@ -28,9 +32,9 @@ class MazeTests(unittest.TestCase):
 
     def test_invalid_size(self) -> None:
         """Recuse grades sem espaço para o modo escolhido."""
-        for w, h in ((0, 4), (2, 2), (9, 1), (1, 1), (10**9, 10**9)):
+        for width, height in ((0, 4), (2, 2), (9, 1), (1, 1), (10**9, 10**9)):
             with self.assertRaises(ValueError):
-                MazeGenerator(w, h)
+                MazeGenerator(width, height)
 
     def test_logo(self) -> None:
         """Mova o desenho quando o ponto inicial cair sobre um traço."""
@@ -43,72 +47,103 @@ class MazeTests(unittest.TestCase):
         self.assertNotIn((10, 7), maze.pattern)
         self.assertFalse(MazeGenerator(5, 5).pattern)
 
-    def test_modes(self) -> None:
-        """Verifique diferentes tamanhos, sementes e algoritmos."""
-        for w, h in ((2, 3), (3, 3), (9, 7), (20, 15), (31, 21)):
-            for perfect in (False, True):
-                for algorithm in ("DFS", "GROWING"):
-                    for seed in range(4):
-                        with self.subTest(size=(w, h), perfect=perfect,
-                                          algorithm=algorithm, seed=seed):
-                            maze = MazeGenerator(w, h, perfect=perfect,
-                                                 algorithm=algorithm,
-                                                 seed=seed)
-                            self.check_grid(maze.generate())
+    def test_solution_api(self) -> None:
+        """As duas chamadas públicas devem devolver a mesma solução."""
+        maze = MazeGenerator(6, 4, seed=42).generate()
+        self.assertEqual(maze.find_shortest_path(), "SESEESEE")
+        self.assertEqual(maze.solve(), maze.solution)
 
-    def check_grid(self, maze: MazeGenerator) -> None:
-        """Reconstrua o grafo a partir do texto e conte as arestas."""
+    def test_modes(self) -> None:
+        """Confira cada combinação de tamanho, modo, algoritmo e semente."""
+        sizes = [(2, 3), (3, 3), (9, 7), (20, 15), (31, 21)]
+        cases = product(sizes, (False, True), ("DFS", "GROWING"), range(4))
+        for size, perfect, algorithm, seed in cases:
+            with self.subTest(size=size, perfect=perfect,
+                              algorithm=algorithm, seed=seed):
+                width, height = size
+                maze = MazeGenerator(width, height, perfect=perfect,
+                                     algorithm=algorithm, seed=seed)
+                maze.generate()
+                grid, path = self.read_output(maze)
+                graph = self.check_walls(grid)
+                self.check_cycles(maze, graph)
+                self.check_shortest_path(maze, graph, path)
+                self.check_room_sizes(maze, graph)
+
+    def read_output(self, maze: MazeGenerator) -> tuple[Grid, str]:
+        """Leia o hexadecimal e confira as dimensões e o desenho."""
         raw, footer = maze.to_text().split("\n\n")
         rows = raw.splitlines()
         self.assertEqual(len(rows), maze.height)
-        self.assertTrue(all(len(row) == maze.width for row in rows))
-        grid = {(x, y): int(char, 16) for y, row in enumerate(rows)
-                for x, char in enumerate(row)}
+        grid = {}
+        for y, row in enumerate(rows):
+            self.assertEqual(len(row), maze.width)
+            for x, digit in enumerate(row):
+                grid[x, y] = int(digit, 16)
         closed = {cell for cell, value in grid.items() if value == 15}
         self.assertEqual(closed, maze.pattern)
-        graph = {}
+        entry, exit, path = footer.splitlines()
+        self.assertEqual(entry, "0,0")
+        self.assertEqual(exit, f"{maze.width - 1},{maze.height - 1}")
+        return grid, path
+
+    def check_walls(self, grid: Grid) -> Graph:
+        """Confira as duas faces de cada parede e registre as passagens."""
+        graph: Graph = {}
         for (x, y), walls in grid.items():
             if walls == 15:
                 continue
             doors = {}
             for letter, (dx, dy, wall, opposite) in DIRECTIONS.items():
-                other = (x + dx, y + dy)
+                neighbor = (x + dx, y + dy)
+                neighbor_walls = grid.get(neighbor, 15)
                 self.assertEqual(bool(walls & wall),
-                                 bool(grid.get(other, 15) & opposite))
+                                 bool(neighbor_walls & opposite))
                 if not walls & wall:
-                    doors[letter] = other
+                    doors[letter] = neighbor
             graph[x, y] = doors
-            if not maze.perfect and maze.width >= 11 and maze.height >= 9:
-                self.assertGreaterEqual(len(doors), 2)
+        return graph
 
-        distance = {maze.entry: 0}
-        queue = deque([maze.entry])
-        while queue:
-            cell = queue.popleft()
-            for other in graph[cell].values():
-                if other not in distance:
-                    distance[other] = distance[cell] + 1
-                    queue.append(other)
-        self.assertEqual(set(distance), set(graph))
-        edges = sum(map(len, graph.values())) // 2
+    def check_cycles(self, maze: MazeGenerator, graph: Graph) -> None:
+        """Conte cada passagem uma vez e confira o modo pedido."""
+        edges = sum(len(doors) for doors in graph.values()) // 2
         cycles = edges - len(graph) + 1
         if maze.perfect:
             self.assertEqual(cycles, 0)
         else:
             self.assertGreaterEqual(cycles, 2)
+            if maze.width >= 11 and maze.height >= 9:
+                for doors in graph.values():
+                    self.assertGreaterEqual(len(doors), 2)
 
-        path = footer.splitlines()[2]
+    def check_shortest_path(
+        self, maze: MazeGenerator, graph: Graph, path: str
+    ) -> None:
+        """Calcule as distâncias e percorra a rota exportada."""
+        distance = {maze.entry: 0}
+        queue = deque([maze.entry])
+        while queue:
+            cell = queue.popleft()
+            for neighbor in graph[cell].values():
+                if neighbor not in distance:
+                    distance[neighbor] = distance[cell] + 1
+                    queue.append(neighbor)
+        self.assertEqual(set(distance), set(graph))
         self.assertEqual(len(path), distance[maze.exit])
         cell = maze.entry
         for step in path:
             cell = graph[cell][step]
         self.assertEqual(cell, maze.exit)
 
+    def check_room_sizes(self, maze: MazeGenerator, graph: Graph) -> None:
+        """Uma sala 3×3 totalmente aberta teria 12 passagens internas."""
         for y in range(maze.height - 2):
             for x in range(maze.width - 2):
                 openings = 0
-                for i in range(3):
-                    for j in range(2):
-                        openings += "E" in graph.get((x + j, y + i), {})
-                        openings += "S" in graph.get((x + i, y + j), {})
+                for offset in range(3):
+                    for step in range(2):
+                        horizontal = (x + step, y + offset)
+                        vertical = (x + offset, y + step)
+                        openings += "E" in graph.get(horizontal, {})
+                        openings += "S" in graph.get(vertical, {})
                 self.assertLess(openings, 12)

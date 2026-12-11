@@ -1,5 +1,6 @@
 """API pública do gerador de labirintos."""
 
-from .generator import EAST, SOUTH, Cell, MazeGenerator, move
+from .generator import EAST, SOUTH, MazeGenerator, move
+from .pattern import Cell
 
 __all__ = ["MazeGenerator", "Cell", "move", "EAST", "SOUTH"]

@@ -99,7 +99,7 @@ Following those links backward and reversing the directions gives a shortest pat
 
 ### What part of your code is reusable, and how
 
-Install the wheel in a virtual environment with `python3 -m pip install mazegen-1.0.0-py3-none-any.whl`.
+Install the wheel in a virtual environment with `python3 -m pip install mazegen-1.1.0-py3-none-any.whl`.
 The package has no terminal or file dependencies.
 
 ```python
@@ -113,7 +113,9 @@ print(maze.solution)    # shortest route in N, E, S, W
 print(maze.to_text())   # complete file contents
 ```
 
-The default exit is the bottom-right cell. Use `maze.pattern` to find the closed logo cells.
+The default exit is the bottom-right cell.
+Call `maze.find_shortest_path()` to recompute the route. The original `maze.solve()` method still works.
+Use `maze.pattern` to find the closed logo cells.
 The MIT license allows reuse and redistribution with the license notice.
 
 ## Team and project management

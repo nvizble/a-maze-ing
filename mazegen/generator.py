@@ -7,21 +7,22 @@ from collections import deque
 from random import Random
 from typing import Callable, Iterator
 
-Cell = tuple[int, int]
+from .pattern import Cell, place_42
+
 NORTH, EAST, SOUTH, WEST = 1, 2, 4, 8
-# Para cada passo, guardamos o deslocamento e as duas faces da parede.
-STEPS = {
-    "N": (0, -1, NORTH, SOUTH),
-    "E": (1, 0, EAST, WEST),
-    "S": (0, 1, SOUTH, NORTH),
-    "W": (-1, 0, WEST, EAST),
-}
+ALL_WALLS = NORTH | EAST | SOUTH | WEST
+MINIMUM_LOOPS = 2
+
+# A ordem também determina como a semente sorteia os vizinhos.
+OFFSETS = {"N": (0, -1), "E": (1, 0), "S": (0, 1), "W": (-1, 0)}
+WALL = {"N": NORTH, "E": EAST, "S": SOUTH, "W": WEST}
+OPPOSITE_WALL = {"N": SOUTH, "E": WEST, "S": NORTH, "W": EAST}
 
 
 def move(cell: Cell, direction: str) -> Cell:
     """Retorne as coordenadas depois de um passo."""
     x, y = cell
-    dx, dy, _, _ = STEPS[direction]
+    dx, dy = OFFSETS[direction]
     return x + dx, y + dy
 
 
@@ -42,7 +43,7 @@ class MazeGenerator:
         self.grid: list[list[int]] = []
         self.solution = ""
         self._validate()
-        self.pattern = self._place_pattern()
+        self.pattern = place_42(width, height, self.entry, self.exit)
 
     def _validate(self) -> None:
         """Recuse dimensões, extremos e modos impossíveis."""
@@ -56,7 +57,9 @@ class MazeGenerator:
             raise ValueError("ENTRY e EXIT devem ser diferentes")
         if self.algorithm not in ("DFS", "GROWING"):
             raise ValueError("use ALGORITHM=DFS ou GROWING")
-        if not self.perfect and (self.width - 1) * (self.height - 1) < 2:
+        # Uma grade totalmente aberta tem um ciclo por quadrado 2×2.
+        max_loops = (self.width - 1) * (self.height - 1)
+        if not self.perfect and max_loops < MINIMUM_LOOPS:
             raise ValueError("grade pequena demais para dois ciclos")
 
     def inside(self, cell: Cell) -> bool:
@@ -64,173 +67,183 @@ class MazeGenerator:
         x, y = cell
         return 0 <= x < self.width and 0 <= y < self.height
 
-    def _place_pattern(self) -> set[Cell]:
-        """Centralize o 42 com uma margem livre e preserve os extremos."""
-        centre = (self.width // 2, self.height // 2)
-        protected = {self.entry, self.exit, centre}
-        large = ["#..#.####",
-                 "#..#....#",
-                 "#..#....#",
-                 "####.####",
-                 "...#.#...",
-                 "...#.#...",
-                 "...#.####"]
-        small = ["#...###",
-                 "#.....#",
-                 "###.###",
-                 "..#.#..",
-                 "..#.###"]
-        for pixels in (large, small):
-            width = len(pixels[0])
-            left = centre[0] - width // 2
-            top = centre[1] - len(pixels) // 2
-            if self.width < width + 2 or self.height < len(pixels) + 2:
-                continue
-            columns = sorted(range(1, self.width - width),
-                             key=lambda x: abs(x - left))
-            rows = sorted(range(1, self.height - len(pixels)),
-                          key=lambda y: abs(y - top))
-            for y in rows:
-                for x in columns:
-                    cells = {(x + i, y + j)
-                             for j, row in enumerate(pixels)
-                             for i, char in enumerate(row) if char == "#"}
-                    if cells.isdisjoint(protected):
-                        return cells
-        return set()
-
-    def _neighbors(self, cell: Cell) -> Iterator[tuple[str, Cell]]:
-        """Liste os vizinhos dentro da grade e fora do desenho."""
-        for direction in STEPS:
-            other = move(cell, direction)
-            if self.inside(other) and other not in self.pattern:
-                yield direction, other
-
-    def _open(self, cell: Cell, direction: str) -> None:
-        """Apague a mesma parede nas duas células que a compartilham."""
-        x, y = cell
-        dx, dy, wall, opposite = STEPS[direction]
-        self.grid[y][x] &= ~wall
-        self.grid[y + dy][x + dx] &= ~opposite
-
     def generate(
         self, on_step: Callable[[], None] | None = None
     ) -> "MazeGenerator":
-        """Gere a grade, calcule a solução e devolva o próprio objeto."""
-        self._rng = Random(self.seed)
-        self.grid = [[15] * self.width for _ in range(self.height)]
-        self.solution = ""
-        self._carve(on_step)
+        """Gere um labirinto e guarde o caminho mais curto até a saída."""
+        self._initialize_grid()
+        self._generate_passages(on_step)
+
         if not self.perfect:
-            self._braid()
-            self._split_rooms()
-        self.solution = self.solve()
+            loops = self._remove_dead_ends()
+            self._ensure_minimum_loops(loops)
+            self._prevent_open_3x3_areas()
+
+        self.solution = self.find_shortest_path()
         return self
 
-    def _carve(self, on_step: Callable[[], None] | None) -> None:
+    def _initialize_grid(self) -> None:
+        """Recomece com todas as paredes fechadas e a semente escolhida."""
+        self._rng = Random(self.seed)
+        self.grid = [[ALL_WALLS] * self.width for _ in range(self.height)]
+        self.solution = ""
+
+    def _neighbors(self, cell: Cell) -> Iterator[tuple[str, Cell]]:
+        """Liste as células vizinhas sem atravessar a borda nem o 42."""
+        for direction in OFFSETS:
+            neighbor = move(cell, direction)
+            if self.inside(neighbor) and neighbor not in self.pattern:
+                yield direction, neighbor
+
+    def _open_passage(self, cell: Cell, direction: str) -> None:
+        """Remova a parede dos dois lados da passagem."""
+        x, y = cell
+        neighbor_x, neighbor_y = move(cell, direction)
+        self.grid[y][x] &= ~WALL[direction]
+        self.grid[neighbor_y][neighbor_x] &= ~OPPOSITE_WALL[direction]
+
+    def _unvisited_neighbors(
+        self, cell: Cell, visited: set[Cell]
+    ) -> list[tuple[str, Cell]]:
+        """Selecione as vizinhas que ainda podem entrar na árvore."""
+        options = []
+        for direction, neighbor in self._neighbors(cell):
+            if neighbor not in visited:
+                options.append((direction, neighbor))
+        return options
+
+    def _generate_passages(self, on_step: Callable[[], None] | None) -> None:
         """Ligue cada nova célula à árvore por uma única passagem."""
         active = [self.entry]
         visited = {self.entry}
         while active:
+            # DFS continua da última célula. Growing Tree sorteia uma ativa.
             index = -1
             if self.algorithm == "GROWING":
                 index = self._rng.randrange(len(active))
             cell = active[index]
-            options = [(d, n) for d, n in self._neighbors(cell)
-                       if n not in visited]
+
+            options = self._unvisited_neighbors(cell, visited)
             if not options:
-                # Trocar com a última evita deslocar a lista inteira.
+                # Troque com a última para remover sem deslocar a lista.
                 active[index] = active[-1]
                 active.pop()
                 continue
-            direction, other = self._rng.choice(options)
-            self._open(cell, direction)
-            visited.add(other)
-            active.append(other)
+
+            direction, neighbor = self._rng.choice(options)
+            self._open_passage(cell, direction)
+            visited.add(neighbor)
+            active.append(neighbor)
             if on_step:
                 on_step()
 
-    def _closed_doors(self, cell: Cell) -> list[str]:
-        """Encontre paredes que podemos abrir sem tocar no 42 ou na borda."""
+    def _removable_walls(self, cell: Cell) -> list[str]:
+        """Liste as paredes fechadas que não protegem o 42 nem a borda."""
         x, y = cell
-        return [d for d, _ in self._neighbors(cell)
-                if self.grid[y][x] & STEPS[d][2]]
+        walls = self.grid[y][x]
+        return [direction for direction, _ in self._neighbors(cell)
+                if walls & WALL[direction]]
 
-    def _braid(self) -> None:
-        """Dê outra saída a cada beco e garanta pelo menos dois ciclos."""
+    def _corridor_cells(self) -> Iterator[Cell]:
+        """Percorra as células abertas em ordem de leitura."""
+        for y, row in enumerate(self.grid):
+            for x, walls in enumerate(row):
+                if walls != ALL_WALLS:
+                    yield x, y
+
+    def _remove_dead_ends(self) -> int:
+        """Abra uma segunda saída onde for possível e conte os novos ciclos."""
         loops = 0
-        for y, row in enumerate(self.grid):
-            for x, walls in enumerate(row):
-                if walls.bit_count() == 3:
-                    doors = self._closed_doors((x, y))
-                    if doors:
-                        self._open((x, y), self._rng.choice(doors))
-                        loops += 1
+        for x, y in self._corridor_cells():
+            # Três paredes fechadas deixam apenas uma saída.
+            if self.grid[y][x].bit_count() != 3:
+                continue
+            options = self._removable_walls((x, y))
+            if options:
+                self._open_passage((x, y), self._rng.choice(options))
+                loops += 1
+        return loops
 
-        # Em grades pequenas, dois becos podem compartilhar uma porta.
-        if loops < 2:
-            self._add_loops(2 - loops)
-
-    def _add_loops(self, count: int) -> None:
-        """Abra as passagens que ainda faltam para o mínimo de ciclos."""
-        for y, row in enumerate(self.grid):
-            for x, walls in enumerate(row):
-                if walls == 15:
-                    continue
-                for direction in self._closed_doors((x, y)):
-                    self._open((x, y), direction)
-                    count -= 1
-                    if count == 0:
-                        return
+    def _ensure_minimum_loops(self, loops: int) -> None:
+        """Complete o mínimo de ciclos se dois becos dividiram uma parede."""
+        if loops >= MINIMUM_LOOPS:
+            return
+        for cell in self._corridor_cells():
+            for direction in self._removable_walls(cell):
+                self._open_passage(cell, direction)
+                loops += 1
+                if loops == MINIMUM_LOOPS:
+                    return
         raise ValueError("não há espaço para dois ciclos")
 
-    def _split_rooms(self) -> None:
-        """Corte cada área aberta 3x3 sem isolar nenhuma célula."""
-        for y in range(self.height - 2):
-            for x in range(self.width - 2):
-                horizontal = all(not self.grid[j][i] & EAST
-                                 for j in range(y, y + 3)
-                                 for i in range(x, x + 2))
-                if horizontal and all(not self.grid[j][i] & SOUTH
-                                      for j in range(y, y + 2)
-                                      for i in range(x, x + 3)):
-                    # Sobram três saídas no centro e duas na lateral.
-                    self.grid[y + 1][x] |= EAST
-                    self.grid[y + 1][x + 1] |= WEST
+    def _is_open_3x3(self, left: int, top: int) -> bool:
+        """Confira as seis passagens horizontais e as seis verticais."""
+        for y in range(top, top + 3):
+            for x in range(left, left + 2):
+                if self.grid[y][x] & EAST:
+                    return False
+        for y in range(top, top + 2):
+            for x in range(left, left + 3):
+                if self.grid[y][x] & SOUTH:
+                    return False
+        return True
 
-    def solve(self) -> str:
-        """Use busca em largura para encontrar um caminho mínimo."""
+    def _prevent_open_3x3_areas(self) -> None:
+        """Feche uma passagem entre o centro e a lateral de cada área 3×3."""
+        for top in range(self.height - 2):
+            for left in range(self.width - 2):
+                if self._is_open_3x3(left, top):
+                    # As outras passagens permitem contornar esta parede.
+                    self.grid[top + 1][left] |= EAST
+                    self.grid[top + 1][left + 1] |= WEST
+
+    def find_shortest_path(self) -> str:
+        """Visite as células em ordem de distância usando busca em largura."""
         if not self.grid:
             raise ValueError("chame generate() antes de resolver")
-        queue = deque([self.entry])
-        previous: dict[Cell, tuple[Cell, str]] = {}
-        seen = {self.entry}
-        while queue:
-            current = queue.popleft()
-            if current == self.exit:
-                break
-            x, y = current
-            for direction, other in self._neighbors(current):
-                wall = STEPS[direction][2]
-                if other not in seen and not self.grid[y][x] & wall:
-                    seen.add(other)
-                    previous[other] = current, direction
-                    queue.append(other)
 
-        if self.exit not in seen:
-            raise ValueError("não existe caminho até EXIT")
-        route = []
-        current = self.exit
-        while current != self.entry:
-            current, direction = previous[current]
-            route.append(direction)
-        return "".join(reversed(route))
+        queue = deque([self.entry])
+        visited = {self.entry}
+        previous: dict[Cell, tuple[Cell, str]] = {}
+
+        while queue:
+            cell = queue.popleft()
+            if cell == self.exit:
+                return self._reconstruct_path(previous)
+
+            x, y = cell
+            for direction, neighbor in self._neighbors(cell):
+                if self.grid[y][x] & WALL[direction]:
+                    continue
+                if neighbor in visited:
+                    continue
+                visited.add(neighbor)
+                previous[neighbor] = cell, direction
+                queue.append(neighbor)
+
+        raise ValueError("não existe caminho até EXIT")
+
+    def _reconstruct_path(self, previous: dict[Cell, tuple[Cell, str]]) -> str:
+        """Volte da saída até a entrada e inverta a ordem dos passos."""
+        steps = []
+        cell = self.exit
+        while cell != self.entry:
+            cell, direction = previous[cell]
+            steps.append(direction)
+        return "".join(reversed(steps))
+
+    def solve(self) -> str:
+        """Preserve a chamada solve() da versão 1.0."""
+        return self.find_shortest_path()
 
     def to_text(self) -> str:
         """Codifique as paredes, os extremos e a solução no formato da 42."""
         if not self.grid:
             raise ValueError("chame generate() antes de exportar")
-        lines = ["".join(f"{walls:X}" for walls in row) for row in self.grid]
+
+        lines = []
+        for row in self.grid:
+            lines.append("".join(f"{walls:X}" for walls in row))
         lines.append("")
         for x, y in (self.entry, self.exit):
             lines.append(f"{x},{y}")
