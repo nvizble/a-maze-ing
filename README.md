@@ -1,4 +1,4 @@
-*This project has been created as part of the 42 curriculum by joaopedr.*
+*This project has been created as part of the 42 curriculum by joaopedr, araissa-.*
 
 # A-Maze-ing
 
@@ -122,6 +122,7 @@ The MIT license allows reuse and redistribution with the license notice.
 
 ### Roles of each team member
 
+The project team includes joaopedr and araissa-.
 joaopedr supplied the assignment and set the learning and testing goals.
 Codex generated the implementation, tests and documentation. No peer review is claimed.
 
